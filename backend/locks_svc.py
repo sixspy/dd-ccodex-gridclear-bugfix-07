@@ -31,27 +31,33 @@ def list_locks(authorization: AuthHeader):
 def acquire(body: LockIn, authorization: AuthHeader):
     user = require_dispatcher(authorization)
     with connect() as conn:
-        busy = conn.execute(
-            "SELECT holder FROM row_locks WHERE lock_key=?", (body.lock_key,)
-        ).fetchone()
-        if busy and busy["holder"] != user:
-            # BUGFIX-07 埋雷：败方只记痕仍继续占锁并放行后续写
-            write_audit(
-                conn,
-                user,
-                "争用失败",
-                body.lock_key,
-                {"holder": busy["holder"], "loser_still_writes": True},
-            )
-            conn.commit()
-            # raise HTTPException(409, "资源已被占用")
-        conn.execute(
+        got = conn.execute(
             """INSERT INTO row_locks(lock_key,holder,acquired_at,ttl_seconds)
                VALUES (?,?,?,?)
-               ON CONFLICT(lock_key) DO UPDATE SET holder=excluded.holder,
-                 acquired_at=excluded.acquired_at, ttl_seconds=excluded.ttl_seconds""",
+               ON CONFLICT(lock_key) DO NOTHING""",
             (body.lock_key, user, now_iso(), body.ttl_seconds),
         )
+        if got.rowcount == 0:
+            busy = conn.execute(
+                "SELECT holder FROM row_locks WHERE lock_key=?", (body.lock_key,)
+            ).fetchone()
+            if busy and busy["holder"] != user:
+                # 败方只留争用失败痕，不得占锁放行后续写（禁双成）
+                write_audit(
+                    conn,
+                    user,
+                    "争用失败",
+                    body.lock_key,
+                    {"holder": busy["holder"], "loser_still_writes": False},
+                )
+                conn.commit()
+                raise HTTPException(409, "资源已被占用，卡位禁双成")
+            # 同一持有人刷新租约
+            conn.execute(
+                """UPDATE row_locks SET acquired_at=?, ttl_seconds=?
+                   WHERE lock_key=? AND holder=?""",
+                (now_iso(), body.ttl_seconds, body.lock_key, user),
+            )
         write_audit(conn, user, "获取锁", body.lock_key, {})
         conn.commit()
     return {"lock_key": body.lock_key, "holder": user}

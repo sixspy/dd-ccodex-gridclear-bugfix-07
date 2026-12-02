@@ -175,10 +175,40 @@ CREATE TABLE IF NOT EXISTS imbalance_assessments(
   assessed_mwh REAL NOT NULL,
   penalty_yuan REAL NOT NULL,
   assessment_kind TEXT NOT NULL,
+  value_source TEXT NOT NULL DEFAULT '实测',
+  assess_date TEXT,
   created_at TEXT NOT NULL,
   created_by TEXT NOT NULL,
   FOREIGN KEY(period_id) REFERENCES delivery_periods(id)
 );
+
+CREATE TABLE IF NOT EXISTS telemetry_link_states(
+  period_id INTEGER PRIMARY KEY,
+  link_state TEXT NOT NULL DEFAULT 'jitter',
+  source_stub TEXT NOT NULL DEFAULT 'scada_meter_bridge',
+  stable_date TEXT,
+  observed_at TEXT NOT NULL,
+  updated_by TEXT,
+  FOREIGN KEY(period_id) REFERENCES delivery_periods(id)
+);
+
+CREATE TABLE IF NOT EXISTS interp_assessment_drafts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  period_id INTEGER NOT NULL,
+  assessed_mwh REAL NOT NULL,
+  penalty_yuan REAL NOT NULL,
+  value_source TEXT NOT NULL DEFAULT '插值',
+  source_curve TEXT,
+  draft_status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  merged_at TEXT,
+  merged_assessment_id INTEGER,
+  FOREIGN KEY(period_id) REFERENCES delivery_periods(id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_interp_pending
+  ON interp_assessment_drafts(period_id) WHERE draft_status='pending';
 
 CREATE TABLE IF NOT EXISTS audit_logs(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -385,9 +415,26 @@ def seed_gate_rows(conn: sqlite3.Connection) -> None:
         )
 
 
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    """老库列补齐：考核行加值源栏与考核日期栏（分册读，勿并表）。"""
+    cols = {
+        r["name"]
+        for r in conn.execute("PRAGMA table_info(imbalance_assessments)").fetchall()
+    }
+    if "value_source" not in cols:
+        conn.execute(
+            "ALTER TABLE imbalance_assessments ADD COLUMN value_source TEXT NOT NULL DEFAULT '实测'"
+        )
+    if "assess_date" not in cols:
+        conn.execute(
+            "ALTER TABLE imbalance_assessments ADD COLUMN assess_date TEXT"
+        )
+
+
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _ensure_columns(conn)
         seed_users(conn)
         seed_market(conn)
         seed_participants_and_units(conn)
@@ -445,3 +492,10 @@ def congestion_is_locked(conn: sqlite3.Connection, period_id: int) -> bool:
         "SELECT locked FROM congestion_locks WHERE period_id=?", (period_id,)
     ).fetchone()
     return bool(row and row["locked"] == 1)
+
+
+def telemetry_link_for_period(conn: sqlite3.Connection, period_id: int) -> sqlite3.Row | None:
+    """表计遥测空桩接通灯：与考核写入同窗读，禁缓存顶替。"""
+    return conn.execute(
+        "SELECT * FROM telemetry_link_states WHERE period_id=?", (period_id,)
+    ).fetchone()

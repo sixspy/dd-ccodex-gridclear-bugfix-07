@@ -97,6 +97,8 @@ createApp({
     const ledger = ref([]);
     const congestionRows = ref([]);
     const imbalanceRows = ref([]);
+    const interpDrafts = ref([]);
+    const meterLinks = ref([]);
     const marketDays = ref([]);
     const units = ref([]);
     const participantRows = ref([]);
@@ -109,6 +111,12 @@ createApp({
       quantity_mwh: 40,
     });
     const imbForm = ref({ period_id: 0, assessed_mwh: 5, penalty_yuan: 1200 });
+    const interpForm = ref({
+      period_id: 0,
+      assessed_mwh: 5,
+      penalty_yuan: 1200,
+      source_curve: "昨日曲线",
+    });
 
     const canDispatch = computed(() => role.value === "dispatcher");
     const canTrade = computed(() => role.value === "trader" || role.value === "dispatcher");
@@ -212,6 +220,7 @@ createApp({
       if (!selectedPeriod.value && periods.value.length) {
         selectedPeriod.value = periods.value[0].id;
         imbForm.value.period_id = selectedPeriod.value;
+        interpForm.value.period_id = selectedPeriod.value;
       }
       await Promise.all([
         loadPeriodBoard(),
@@ -219,6 +228,7 @@ createApp({
         loadLedger(),
         loadCongestion(),
         loadImbalance(),
+        loadMeterLinks(),
         loadCalendar(),
         loadUnits(),
         loadParticipants(),
@@ -245,7 +255,12 @@ createApp({
       congestionRows.value = (await api.congestion()).items;
     }
     async function loadImbalance() {
-      imbalanceRows.value = (await api.imbalance()).items;
+      const data = await api.imbalance();
+      imbalanceRows.value = data.items;
+      interpDrafts.value = data.interp_drafts || [];
+    }
+    async function loadMeterLinks() {
+      meterLinks.value = (await api.meterLinks()).items;
     }
     async function loadCalendar() {
       marketDays.value = (await api.days()).items;
@@ -353,6 +368,34 @@ createApp({
         flashErr(e);
       }
     }
+    async function requestInterp() {
+      try {
+        await api.interpRequest(interpForm.value);
+        flashOk("插值请求已入影子草稿（待接通稳定升正）");
+        await loadImbalance();
+      } catch (e) {
+        flashErr(e);
+      }
+    }
+    async function mergeInterp(pid) {
+      try {
+        await api.interpMerge(pid);
+        flashOk("插值草稿已原子并入正式考核");
+        await loadImbalance();
+        await loadMeterLinks();
+      } catch (e) {
+        flashErr(e);
+      }
+    }
+    async function markMeterLink(pid, state) {
+      try {
+        await api.markMeterLink(pid, state);
+        flashOk(state === "stable" ? "已标记接通稳定" : "已标记遥测抖动");
+        await loadMeterLinks();
+      } catch (e) {
+        flashErr(e);
+      }
+    }
     async function tryScada() {
       stubErr.value = "";
       try {
@@ -401,7 +444,10 @@ createApp({
       totalEnergy,
       congestionRows,
       imbalanceRows,
+      interpDrafts,
+      meterLinks,
       imbForm,
+      interpForm,
       marketDays,
       units,
       participantRows,
@@ -423,6 +469,9 @@ createApp({
       barWidth,
       lockRow,
       assessFormal,
+      requestInterp,
+      mergeInterp,
+      markMeterLink,
       tryScada,
       tryCim,
     };
